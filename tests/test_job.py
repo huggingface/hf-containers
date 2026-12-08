@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import click
 import pytest
-from huggingface_hub import JobStage
+from huggingface_hub import JobStage, Volume
 
-from hf_container.job import copy_in_job
+from hf_container._pin import KANIKO_IMAGE
+from hf_container.job import build_in_job, copy_in_job, kaniko_spec
+from hf_container.reference import ImageRef
 
 DIGEST = "sha256:" + "a" * 64
 OP = ["copy", "--", "busybox:1.37", "cr.hf.co/a/b"]
@@ -93,3 +95,78 @@ def test_a_completed_job_without_a_digest(api):
 def test_a_job_needs_a_token(api):
     with pytest.raises(click.ClickException, match="needs a Hugging Face token"):
         copy_in_job("helper:test", OP, None, {})
+
+
+def kaniko_logs(digest: str = DIGEST) -> list[str]:
+    return [
+        "INFO[0000] Retrieving image manifest alpine:3.21",
+        f"Pushed cr.hf.co/a/b@sha256:{'f' * 64}",
+        "INFO[0004] Pushing image to cr.hf.co/a/b:v1",
+        f"INFO[0006] Pushed cr.hf.co/a/b@{digest}",
+        "INFO[0006] Pushing image to cr.hf.co/a/b:latest",
+        f"INFO[0007] Pushed cr.hf.co/a/b@{digest}",
+    ]
+
+
+CONTEXT = Volume(type="bucket", source="a/b", mount_path="/workspace", path="app", read_only=True)
+IMAGES = [ImageRef.parse("cr.hf.co/a/b:v1"), ImageRef.parse("cr.hf.co/a/b")]
+
+
+def test_the_kaniko_job_spec(monkeypatch):
+    monkeypatch.delenv("HF_CONTAINER_KANIKO_IMAGE", raising=False)
+    spec = kaniko_spec(IMAGES, CONTEXT, "docker/Dockerfile", ["A=1", "B=x y"], flavor="cpu-upgrade", timeout="3h")
+    assert spec == {
+        "image": KANIKO_IMAGE,
+        "command": [
+            "/kaniko/executor",
+            "--context=dir:///workspace",
+            "--dockerfile=docker/Dockerfile",
+            "--build-arg=A=1",
+            "--build-arg=B=x y",
+            "--registry-mirror=mirror.gcr.io",
+            "--push-retry=3",
+            "--destination=cr.hf.co/a/b:v1",
+            "--destination=cr.hf.co/a/b:latest",
+        ],
+        "volumes": [CONTEXT, Volume(type="container", source="a/b", mount_path="/kaniko/.docker", read_only=False)],
+        "timeout": "3h",
+        "name": "build-a-b",
+        "flavor": "cpu-upgrade",
+    }
+    assert "@sha256:" in KANIKO_IMAGE
+    assert "secrets" not in spec and "env" not in spec
+
+
+def test_a_kaniko_job_without_push_gets_no_credential(monkeypatch):
+    monkeypatch.setenv("HF_CONTAINER_KANIKO_IMAGE", "kaniko:test")
+    spec = kaniko_spec(IMAGES[:1], CONTEXT, "Dockerfile", [], push=False)
+    assert spec["image"] == "kaniko:test" and spec["timeout"] == "2h" and "flavor" not in spec
+    assert spec["volumes"] == [CONTEXT]
+    assert spec["command"][-1] == "--no-push"
+
+
+def test_build_in_job(api, capsys):
+    fake = api(kaniko_logs())
+    spec = kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [])
+    assert build_in_job(fake, spec, detach=False) == DIGEST
+    assert fake.run == spec
+    err = capsys.readouterr().err
+    assert "Building in Job https://huggingface.co/jobs/alice/j1" in err and "Pushing image to cr.hf.co/a/b:v1" in err
+
+
+def test_build_in_job_detached(api, capsys):
+    fake = api([])
+    assert build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=True) == "alice/j1"
+    assert "hf jobs logs -f alice/j1" in capsys.readouterr().err
+
+
+def test_a_failed_build(api):
+    fake = api(["error building image: parsing dockerfile"], stage=JobStage.ERROR, message="exit code 1")
+    with pytest.raises(click.ClickException, match=r"the build Job .* ended ERROR: exit code 1$"):
+        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=False)
+
+
+def test_a_build_without_push_gives_no_digest(api):
+    fake = api(["INFO[0003] Skipping push to container registry due to --no-push flag"])
+    with pytest.raises(click.ClickException, match="gave no digest"):
+        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], push=False), detach=False)

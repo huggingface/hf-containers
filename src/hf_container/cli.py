@@ -7,14 +7,16 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
 
 from . import docker
+from .context import context_volume, dockerfile_path
 from .docker import Builder, Daemon
 from .helper import LAYOUT, Failed, Helper, Layout, pinned_helper_image
-from .job import copy_in_job
+from .job import CONTEXT, TIMEOUT, build_in_job, copy_in_job, kaniko_spec
 from .reference import HF_REGISTRY, ImageRef, gets_hf_token, source_registry
 
 BUILD_FLAGS = ("--push", "--load", "--output", "-o")
@@ -90,35 +92,49 @@ def create(
 
     REPO is <namespace>/<name>, or the image name cr.hf.co/<namespace>/<name>.
     """
-    from huggingface_hub import constants
-    from huggingface_hub.errors import HfHubHTTPError
-    from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
-
     name = repo_name(repo)
-    if not (token := hf_token(token)):
-        raise click.ClickException("no Hugging Face token: hf auth login, HF_TOKEN or --token")
     body: dict[str, object] = {"private": True} if private else {}
     if description:
         body["description"] = description
     if resource_group_id:
         body["resourceGroupId"] = resource_group_id
+    url = create_repo(token, name, body)
+    if url is None:
+        if not exist_ok:
+            raise click.ClickException(f"{name} already exists (--exist-ok to accept it)")
+        click.echo(f"{name} already exists", err=True)
+        url = repo_url(name)
+    click.echo(url)
+
+
+def create_repo(token: str | None, name: str, body: dict[str, object]) -> str | None:
+    """Creates the container repository `name`; returns its URL, or None when it already exists."""
+    from huggingface_hub import constants
+    from huggingface_hub.errors import HfHubHTTPError
+    from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
+
+    if not (token := hf_token(token)):
+        raise click.ClickException("no Hugging Face token: hf auth login, HF_TOKEN or --token")
     res = get_session().post(
         f"{constants.ENDPOINT}/api/containers/{name}", headers=build_hf_headers(token=token), json=body
     )
     if res.status_code == 409:
-        if not exist_ok:
-            raise click.ClickException(f"{name} already exists (--exist-ok to accept it)")
-        click.echo(f"{name} already exists", err=True)
-    else:
-        try:
-            hf_raise_for_status(res)
-        except HfHubHTTPError as e:
-            raise click.ClickException(f"could not create {name}: {e}") from None
+        return None
+    try:
+        hf_raise_for_status(res)
+    except HfHubHTTPError as e:
+        raise click.ClickException(f"could not create {name}: {e}") from None
     try:
         url = res.json().get("url")
     except (ValueError, AttributeError):
         url = None
-    click.echo(url or f"{constants.ENDPOINT}/containers/{name}")
+    return url or repo_url(name)
+
+
+def repo_url(name: str) -> str:
+    from huggingface_hub import constants
+
+    return f"{constants.ENDPOINT}/containers/{name}"
 
 
 @cli.command(context_settings={"ignore_unknown_options": True})
@@ -130,19 +146,45 @@ def create(
     required=True,
     help="Image to build and push: <registry>/<namespace>/<name>[:<tag>] (repeatable for the same repository).",
 )
+@click.option(
+    "--job",
+    is_flag=True,
+    help="Build in a Hugging Face Job with Kaniko, without Docker: CONTEXT is a local directory or "
+    "hf://{buckets,models,datasets,spaces}/...; -f and --build-arg are the only other ARGS.",
+)
+@click.option("--flavor", help="With --job: the Job's hardware (default: cpu-basic).")
+@click.option("--timeout", help=f"With --job: the Job's limit, e.g. 30m, 3h (default: {TIMEOUT}).")
+@click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
-def build(token: str | None, tags: tuple[str, ...], args: tuple[str, ...]) -> None:
+def build(
+    token: str | None,
+    tags: tuple[str, ...],
+    job: bool,
+    flavor: str | None,
+    timeout: str | None,
+    detach: bool,
+    args: tuple[str, ...],
+) -> None:
     """Build with `docker buildx build` and push: no gzip, only new chunks are uploaded.
 
     ARGS go to `docker buildx build` (context, -f, --platform, --build-arg...).
+
+    With --job, the build runs in a Hugging Face Job and pushes to cr.hf.co, creating the repository
+    (private) when missing. The Job gets no token: the platform mounts a push credential for that
+    repository only.
     """
-    if own := next((a for a in args if a.split("=")[0] in BUILD_FLAGS), None):
-        raise click.ClickException(f"{own} is set by hf containers build")
     images = list({ref.tagged(): ref for ref in (ImageRef.parse(t) for t in tags)}.values())
     first = images[0]
     if any((i.registry, i.repo) != (first.registry, first.repo) for i in images[1:]):
         raise click.ClickException("all -t/--tag values must target the same repository")
+    if job:
+        build_job(token, images, JobArgs.parse(args), flavor, timeout, detach)
+        return
+    if own := next((o for o, v in (("--flavor", flavor), ("--timeout", timeout), ("--detach", detach)) if v), None):
+        raise click.ClickException(f"{own} goes with --job")
+    if own := next((a for a in args if a.split("=")[0] in BUILD_FLAGS), None):
+        raise click.ClickException(f"{own} is set by hf containers build")
     start = time.monotonic()
     with ThreadPoolExecutor(2) as pool:
         detecting = pool.submit(Daemon.detect), pool.submit(Builder.detect, list(args))
@@ -179,6 +221,76 @@ def build(token: str | None, tags: tuple[str, ...], args: tuple[str, ...]) -> No
         err=True,
     )
     click.echo(digest)
+
+
+@dataclass
+class JobArgs:
+    """The ARGS of `build --job`: CONTEXT, and -f and --build-arg as `docker build` takes them."""
+
+    context: str
+    dockerfile: str | None
+    build_args: list[str]
+
+    @classmethod
+    def parse(cls, args: tuple[str, ...]) -> JobArgs:
+        contexts, values = [], {"-f": [], "--build-arg": []}
+        it = iter(args)
+        for a in it:
+            name, eq, value = a.partition("=") if a.startswith("--") else (a[:2], "", a[2:])
+            name = "-f" if name == "--file" else name
+            if name not in values:
+                if a.startswith("-"):
+                    raise click.ClickException(f"{a}: build --job takes CONTEXT, -f and --build-arg")
+                contexts.append(a)
+                continue
+            if not (eq or value):
+                value = next(it, None)
+                if value is None:
+                    raise click.ClickException(f"{a} takes a value")
+            values[name].append(value)
+        if len(contexts) != 1:
+            raise click.ClickException("build --job takes one CONTEXT: a local directory or hf://...")
+        # `--build-arg NAME` takes NAME's value here, and is left out when unset, as `docker build` does.
+        build_args = [
+            a if "=" in a else f"{a}={os.environ[a]}" for a in values["--build-arg"] if "=" in a or a in os.environ
+        ]
+        return cls(contexts[0], (values["-f"] or [None])[-1], build_args)
+
+    def dockerfile_in_context(self) -> str:
+        """-f inside the context: relative to this directory for a local one, as Docker takes it; else
+        relative to the context's root."""
+        if not self.dockerfile:
+            return "Dockerfile"
+        if self.context.startswith("hf://"):
+            return dockerfile_path(self.dockerfile)
+        path = Path(self.dockerfile).expanduser().absolute()
+        root = Path(self.context).expanduser().absolute()
+        try:
+            return dockerfile_path(path.relative_to(root).as_posix())
+        except ValueError:
+            raise click.ClickException(f"-f {self.dockerfile}: the Dockerfile must be inside {self.context}") from None
+
+
+def build_job(
+    token: str | None, images: list[ImageRef], args: JobArgs, flavor: str | None, timeout: str | None, detach: bool
+) -> None:
+    """`build --job`."""
+    from huggingface_hub import HfApi
+
+    first = images[0]
+    if first.registry != HF_REGISTRY:
+        raise click.ClickException(f"build --job pushes to {HF_REGISTRY}, not {first.registry}")
+    if any(i.digest for i in images):
+        raise click.ClickException("build --job pushes to tags, not digests")
+    dockerfile = args.dockerfile_in_context()
+    if not (token := hf_token(token)):
+        raise click.ClickException("build --job needs a Hugging Face token: hf auth login, HF_TOKEN or --token")
+    api = HfApi(token=token)
+    if url := create_repo(token, first.repo, {"private": True}):
+        click.echo(f"Created the private repository {url}", err=True)
+    volume = context_volume(api, args.context, dockerfile, CONTEXT)
+    spec = kaniko_spec(images, volume, dockerfile, args.build_args, flavor, timeout)
+    click.echo(build_in_job(api, spec, detach))
 
 
 @cli.command()
