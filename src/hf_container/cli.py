@@ -150,7 +150,9 @@ def repo_url(name: str) -> str:
     "--job",
     is_flag=True,
     help="Build in a Hugging Face Job with Kaniko, without Docker: CONTEXT is a local directory or "
-    "hf://{buckets,models,datasets,spaces}/...; -f and --build-arg are the only other ARGS.",
+    "hf://{buckets,models,datasets,spaces}/...; -f and --build-arg are the only other ARGS. -f is relative "
+    "to this directory for a local CONTEXT, as for docker build, and to the CONTEXT's root for hf://; "
+    "either way, the Dockerfile must be inside CONTEXT.",
 )
 @click.option("--flavor", help="With --job: the Job's hardware (default: cpu-basic).")
 @click.option("--timeout", help=f"With --job: the Job's limit, e.g. 30m, 3h (default: {TIMEOUT}).")

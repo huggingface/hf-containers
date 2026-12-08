@@ -165,3 +165,31 @@ def test_the_dockerfile_is_inside_the_context(bad):
     with pytest.raises(click.ClickException, match="inside the context"):
         dockerfile_path(bad)
     assert dockerfile_path("./docker/../Dockerfile") == "Dockerfile"
+
+
+def test_a_typical_dockerignore(tmp_path):
+    files = {
+        "Dockerfile": "FROM scratch",
+        ".dockerignore": ".git\n**/*.pyc\nnode_modules/\ndocs/\n*.md\n!README.md\n",
+        ".git/HEAD": "x",
+        ".git/objects/ab/cd": "x",
+        "app.pyc": "x",
+        "src/pkg/mod.pyc": "x",
+        "src/pkg/mod.py": "x",
+        "node_modules/x/index.js": "x",
+        "docs/index.html": "x",
+        "web/node_modules/y.js": "x",
+        "CHANGES.md": "x",
+        "README.md": "x",
+        "src/README.md": "x",
+    }
+    ctx = context(tmp_path, files)
+    # `node_modules/` and `*.md` anchor at the root, as in Docker: nested ones stay in the context.
+    assert sorted(ctx.files()) == [
+        ".dockerignore",
+        "Dockerfile",
+        "README.md",
+        "src/README.md",
+        "src/pkg/mod.py",
+        "web/node_modules/y.js",
+    ]

@@ -83,7 +83,9 @@ $ hf containers build --job -t cr.hf.co/acme/app:v2 -t cr.hf.co/acme/app:latest 
 - **The context** is a bucket, model, dataset or Space folder (`hf://[TYPE/]ID[@REV][/PATH]`), mounted
   read-only at `/workspace`, or a local directory, synced first to `containers-build/<dir>-<hash>` in your
   private `jobs-artifacts` bucket (as `hf jobs run -v` syncs one): files `.dockerignore` excludes stay
-  on your machine, and files you deleted are deleted there. `-f` is a path inside the context.
+  on your machine, and files you deleted are deleted there.
+- **`-f`** is relative to the current directory for a local context, as for `docker build`, and to the
+  context's root for `hf://`. Either way, the Dockerfile must be inside the context.
 - **The repository** is created, private, when missing.
 - **No token in the Job**: a Dockerfile's RUN steps could read it. The Job declares the repository it
   pushes to, and the platform mounts a push credential for that repository only, refreshed while the
