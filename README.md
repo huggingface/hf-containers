@@ -86,10 +86,12 @@ $ hf containers build --job -t cr.hf.co/acme/app:v2 -t cr.hf.co/acme/app:latest 
   on your machine, and files you deleted are deleted there.
 - **`-f`** is relative to the current directory for a local context, as for `docker build`, and to the
   context's root for `hf://`. Either way, the Dockerfile must be inside the context.
-- **The repository** is created, private, when missing.
+- **The repository** is created, private, when missing. `--no-push` builds without pushing, to check the
+  Dockerfile, and creates nothing.
 - **No token in the Job**: a Dockerfile's RUN steps could read it. The Job declares the repository it
   pushes to, and the platform mounts a push credential for that repository only, refreshed while the
-  build runs. Not deployed yet: until then the Hub refuses the Job.
+  build runs. Not deployed yet: until then the Hub refuses the Job. RUN steps can still read the push
+  credential for this one repository: build only Dockerfiles and contexts you trust.
 - It runs on cpu-basic and stops after 2 hours unless `--flavor` and `--timeout` say otherwise; its logs
   are streamed, and the digest printed. `--detach` prints the Job's ID instead. Ctrl-C leaves it running.
 - **Unlike `build`**, Kaniko pushes gzip layers: they don't deduplicate through Xet. The image is for the

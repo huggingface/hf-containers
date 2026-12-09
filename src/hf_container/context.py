@@ -7,7 +7,6 @@ import hashlib
 import os
 import platform
 import posixpath
-import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -134,11 +133,10 @@ class LocalContext:
 
         api.create_bucket(self.bucket, exist_ok=True, private=True)
         if not api.bucket_info(self.bucket).private:
-            warnings.warn(
-                f"Bucket {self.bucket} is public: the build context synced to it is publicly accessible. "
+            click.echo(
+                f"Warning: bucket {self.bucket} is public: the build context synced to it is publicly accessible. "
                 f"Make it private from {api.endpoint}/buckets/{self.bucket}.",
-                UserWarning,
-                stacklevel=2,
+                err=True,
             )
         upload, delete = self.plan(api)
         if upload or delete:
@@ -159,3 +157,54 @@ def context_volume(api: HfApi, context: str, dockerfile: str, mount_path: str) -
         raise click.ClickException(f"{context}: the context is a local directory or hf://... (a repo or bucket)")
     user = api.whoami()["name"]
     return LocalContext(Path(context), dockerfile, f"{user}/{ARTIFACTS}").sync(api, mount_path)
+
+
+@dataclass
+class JobArgs:
+    """The ARGS of `build --job`: CONTEXT, and -f and --build-arg as `docker build` takes them."""
+
+    context: str
+    dockerfile: str
+    """The Dockerfile's path in the context."""
+    build_args: list[str]
+
+    @classmethod
+    def parse(cls, args: tuple[str, ...]) -> JobArgs:
+        contexts, values = [], {"-f": [], "--build-arg": []}
+        it = iter(args)
+        for a in it:
+            name, eq, value = a.partition("=") if a.startswith("--") else (a[:2], "", a[2:])
+            name = "-f" if name == "--file" else name
+            if name not in values:
+                if a.startswith("-"):
+                    raise click.ClickException(f"{a}: build --job takes CONTEXT, -f and --build-arg")
+                contexts.append(a)
+                continue
+            if not (eq or value):
+                value = next(it, None)
+                if value is None:
+                    raise click.ClickException(f"{a} takes a value")
+            values[name].append(value)
+        if len(contexts) != 1:
+            raise click.ClickException("build --job takes one CONTEXT: a local directory or hf://...")
+        # `--build-arg NAME` takes NAME's value here, and is left out when unset, as `docker build` does.
+        build_args = [
+            a if "=" in a else f"{a}={os.environ[a]}" for a in values["--build-arg"] if "=" in a or a in os.environ
+        ]
+        context = contexts[0]
+        return cls(context, cls.dockerfile_in(context, (values["-f"] or [None])[-1]), build_args)
+
+    @staticmethod
+    def dockerfile_in(context: str, dockerfile: str | None) -> str:
+        """-f inside the context: relative to this directory for a local one, as Docker takes it; else
+        relative to the context's root."""
+        if not dockerfile:
+            return "Dockerfile"
+        if context.startswith("hf://"):
+            return dockerfile_path(dockerfile)
+        path = Path(dockerfile).expanduser().absolute()
+        root = Path(context).expanduser().absolute()
+        try:
+            return dockerfile_path(path.relative_to(root).as_posix())
+        except ValueError:
+            raise click.ClickException(f"-f {dockerfile}: the Dockerfile must be inside {context}") from None

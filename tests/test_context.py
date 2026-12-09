@@ -127,10 +127,10 @@ def test_a_local_context_needs_its_dockerfile(tmp_path):
         ctx.sync(FakeBucket(), "/workspace")
 
 
-def test_a_public_artifacts_bucket_is_warned_about(tmp_path):
+def test_a_public_artifacts_bucket_is_warned_about(tmp_path, capsys):
     ctx = context(tmp_path, {"Dockerfile": "FROM scratch"})
-    with pytest.warns(UserWarning, match="is public"):
-        ctx.sync(FakeBucket(private=False), "/workspace")
+    ctx.sync(FakeBucket(private=False), "/workspace")
+    assert "Warning: bucket alice/jobs-artifacts is public" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

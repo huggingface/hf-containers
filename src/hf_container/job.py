@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import click
 
 from ._pin import KANIKO_IMAGE
+from .context import JobArgs, context_volume
 from .helper import Running, forwarded
 from .progress import Progress
 from .reference import ImageRef
@@ -31,6 +32,8 @@ DOCKER_CONFIG = "/kaniko/.docker"
 REGISTRY_MIRROR = "mirror.gcr.io"
 """Pulls of Docker Hub images: Jobs share their egress, and Docker Hub limits anonymous pulls by address."""
 PUSHED = re.compile(r"Pushed \S+@(sha256:[0-9a-f]{64})")
+"""Kaniko's log line for each destination it pushed, with the digest."""
+"""Kaniko's log line for each destination it pushed, with the digest."""
 
 
 @dataclass
@@ -136,8 +139,9 @@ def kaniko_spec(
     return spec | {"name": name, **({"flavor": flavor} if flavor else {})}
 
 
-def build_in_job(api: HfApi, spec: dict, detach: bool) -> str:
-    """Runs the Kaniko build of `spec`; returns the digest it pushed, or the Job's ref with `detach`."""
+def build_in_job(api: HfApi, spec: dict, detach: bool, push: bool = True) -> str | None:
+    """Runs the Kaniko build of `spec`; returns the digest it pushed, None without `push`, or the Job's ref
+    with `detach`."""
     job = Job(api, api.run_job(**spec), "build")
     click.echo(f"Building in Job {job.info.url}", err=True)
     if detach:
@@ -149,12 +153,30 @@ def build_in_job(api: HfApi, spec: dict, detach: bool) -> str:
         nonlocal digest
         for line in logs:
             line = line.rstrip("\n")
-            # The last one: Kaniko pushes after every RUN step has printed what it liked.
+            # The last match: a RUN step could print a fake one, but Kaniko pushes after every RUN step.
             if found := PUSHED.search(line):
                 digest = found.group(1)
             click.echo(line, err=True)
 
     job.follow(read)
+    if not push:
+        click.echo("Built, not pushed (--no-push)", err=True)
+        return None
     if digest is None:
         raise job.no_digest()
     return digest
+
+
+def build_job(
+    api: HfApi,
+    images: list[ImageRef],
+    args: JobArgs,
+    flavor: str | None,
+    timeout: str | None,
+    push: bool,
+    detach: bool,
+) -> str | None:
+    """Syncs or mounts the context and runs the Kaniko build: `build_in_job`."""
+    volume = context_volume(api, args.context, args.dockerfile, CONTEXT)
+    spec = kaniko_spec(images, volume, args.dockerfile, args.build_args, flavor, timeout, push)
+    return build_in_job(api, spec, detach, push)

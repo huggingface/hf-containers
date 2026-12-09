@@ -7,16 +7,15 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
 import click
 
 from . import docker
-from .context import context_volume, dockerfile_path
+from .context import JobArgs
 from .docker import Builder, Daemon
 from .helper import LAYOUT, Failed, Helper, Layout, pinned_helper_image
-from .job import CONTEXT, TIMEOUT, build_in_job, copy_in_job, kaniko_spec
+from .job import TIMEOUT, build_job, copy_in_job
 from .reference import HF_REGISTRY, ImageRef, gets_hf_token, source_registry
 
 BUILD_FLAGS = ("--push", "--load", "--output", "-o")
@@ -157,6 +156,7 @@ def repo_url(name: str) -> str:
 @click.option("--flavor", help="With --job: the Job's hardware (default: cpu-basic).")
 @click.option("--timeout", help=f"With --job: the Job's limit, e.g. 30m, 3h (default: {TIMEOUT}).")
 @click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
+@click.option("--no-push", is_flag=True, help="With --job: build without pushing, to check the Dockerfile.")
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def build(
@@ -166,6 +166,7 @@ def build(
     flavor: str | None,
     timeout: str | None,
     detach: bool,
+    no_push: bool,
     args: tuple[str, ...],
 ) -> None:
     """Build with `docker buildx build` and push: no gzip, only new chunks are uploaded.
@@ -181,9 +182,16 @@ def build(
     if any((i.registry, i.repo) != (first.registry, first.repo) for i in images[1:]):
         raise click.ClickException("all -t/--tag values must target the same repository")
     if job:
-        build_job(token, images, JobArgs.parse(args), flavor, timeout, detach)
+        build_with_job(token, images, JobArgs.parse(args), flavor, timeout, not no_push, detach)
         return
-    if own := next((o for o, v in (("--flavor", flavor), ("--timeout", timeout), ("--detach", detach)) if v), None):
+    if own := next(
+        (
+            o
+            for o, v in (("--flavor", flavor), ("--timeout", timeout), ("--detach", detach), ("--no-push", no_push))
+            if v
+        ),
+        None,
+    ):
         raise click.ClickException(f"{own} goes with --job")
     if own := next((a for a in args if a.split("=")[0] in BUILD_FLAGS), None):
         raise click.ClickException(f"{own} is set by hf containers build")
@@ -225,58 +233,16 @@ def build(
     click.echo(digest)
 
 
-@dataclass
-class JobArgs:
-    """The ARGS of `build --job`: CONTEXT, and -f and --build-arg as `docker build` takes them."""
-
-    context: str
-    dockerfile: str | None
-    build_args: list[str]
-
-    @classmethod
-    def parse(cls, args: tuple[str, ...]) -> JobArgs:
-        contexts, values = [], {"-f": [], "--build-arg": []}
-        it = iter(args)
-        for a in it:
-            name, eq, value = a.partition("=") if a.startswith("--") else (a[:2], "", a[2:])
-            name = "-f" if name == "--file" else name
-            if name not in values:
-                if a.startswith("-"):
-                    raise click.ClickException(f"{a}: build --job takes CONTEXT, -f and --build-arg")
-                contexts.append(a)
-                continue
-            if not (eq or value):
-                value = next(it, None)
-                if value is None:
-                    raise click.ClickException(f"{a} takes a value")
-            values[name].append(value)
-        if len(contexts) != 1:
-            raise click.ClickException("build --job takes one CONTEXT: a local directory or hf://...")
-        # `--build-arg NAME` takes NAME's value here, and is left out when unset, as `docker build` does.
-        build_args = [
-            a if "=" in a else f"{a}={os.environ[a]}" for a in values["--build-arg"] if "=" in a or a in os.environ
-        ]
-        return cls(contexts[0], (values["-f"] or [None])[-1], build_args)
-
-    def dockerfile_in_context(self) -> str:
-        """-f inside the context: relative to this directory for a local one, as Docker takes it; else
-        relative to the context's root."""
-        if not self.dockerfile:
-            return "Dockerfile"
-        if self.context.startswith("hf://"):
-            return dockerfile_path(self.dockerfile)
-        path = Path(self.dockerfile).expanduser().absolute()
-        root = Path(self.context).expanduser().absolute()
-        try:
-            return dockerfile_path(path.relative_to(root).as_posix())
-        except ValueError:
-            raise click.ClickException(f"-f {self.dockerfile}: the Dockerfile must be inside {self.context}") from None
-
-
-def build_job(
-    token: str | None, images: list[ImageRef], args: JobArgs, flavor: str | None, timeout: str | None, detach: bool
+def build_with_job(
+    token: str | None,
+    images: list[ImageRef],
+    args: JobArgs,
+    flavor: str | None,
+    timeout: str | None,
+    push: bool,
+    detach: bool,
 ) -> None:
-    """`build --job`."""
+    """Creates the repo when missing, syncs or mounts the context, and runs the Kaniko Job."""
     from huggingface_hub import HfApi
 
     first = images[0]
@@ -284,15 +250,12 @@ def build_job(
         raise click.ClickException(f"build --job pushes to {HF_REGISTRY}, not {first.registry}")
     if any(i.digest for i in images):
         raise click.ClickException("build --job pushes to tags, not digests")
-    dockerfile = args.dockerfile_in_context()
     if not (token := hf_token(token)):
         raise click.ClickException("build --job needs a Hugging Face token: hf auth login, HF_TOKEN or --token")
-    api = HfApi(token=token)
-    if url := create_repo(token, first.repo, {"private": True}):
+    if push and (url := create_repo(token, first.repo, {"private": True})):
         click.echo(f"Created the private repository {url}", err=True)
-    volume = context_volume(api, args.context, dockerfile, CONTEXT)
-    spec = kaniko_spec(images, volume, dockerfile, args.build_args, flavor, timeout)
-    click.echo(build_in_job(api, spec, detach))
+    if out := build_job(HfApi(token=token), images, args, flavor, timeout, push, detach):
+        click.echo(out)
 
 
 @cli.command()

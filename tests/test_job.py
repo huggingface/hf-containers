@@ -166,7 +166,14 @@ def test_a_failed_build(api):
         build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=False)
 
 
-def test_a_build_without_push_gives_no_digest(api):
+def test_a_build_with_push_needs_a_digest(api):
     fake = api(["INFO[0003] Skipping push to container registry due to --no-push flag"])
     with pytest.raises(click.ClickException, match="gave no digest"):
-        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], push=False), detach=False)
+        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=False)
+
+
+def test_a_build_without_push_gives_no_digest(api, capsys):
+    fake = api(["INFO[0003] Skipping push to container registry due to --no-push flag"])
+    spec = kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], push=False)
+    assert build_in_job(fake, spec, detach=False, push=False) is None
+    assert "Built, not pushed" in capsys.readouterr().err

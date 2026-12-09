@@ -557,7 +557,7 @@ def build_job(monkeypatch, tmp_path: Path):
     from click.testing import CliRunner
     from huggingface_hub import Volume
 
-    from hf_container import cli
+    from hf_container import cli, job
 
     seen = {}
     monkeypatch.setenv("HF_TOKEN", "hf_test")
@@ -568,12 +568,12 @@ def build_job(monkeypatch, tmp_path: Path):
         seen["context"] = (context, dockerfile)
         return Volume(type="bucket", source="a/ctx", mount_path=mount_path, read_only=True)
 
-    def build_in_job(api, spec, detach):
+    def build_in_job(api, spec, detach, push):
         seen.update(spec=spec, detach=detach)
-        return DIGEST
+        return DIGEST if push else None
 
-    monkeypatch.setattr(cli, "context_volume", context_volume)
-    monkeypatch.setattr(cli, "build_in_job", build_in_job)
+    monkeypatch.setattr(job, "context_volume", context_volume)
+    monkeypatch.setattr(job, "build_in_job", build_in_job)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "app" / "docker").mkdir(parents=True)
 
@@ -637,7 +637,14 @@ def test_build_job_refusals(build_job, args, refusal):
     assert "spec" not in seen
 
 
+def test_build_job_without_push_creates_nothing(build_job):
+    done, seen = build_job("-t", "cr.hf.co/a/b:v1", "--no-push", "app")
+    assert (done.exit_code, done.output) == (0, ""), done.output
+    assert "repo" not in seen and seen["spec"]["command"][-1] == "--no-push"
+    assert len(seen["spec"]["volumes"]) == 1
+
+
 def test_job_options_go_with_job(hfi):
-    for flag in (["--flavor", "cpu-upgrade"], ["--timeout", "1h"], ["--detach"]):
+    for flag in (["--flavor", "cpu-upgrade"], ["--timeout", "1h"], ["--detach"], ["--no-push"]):
         done, calls = hfi("build", "-t", "cr.hf.co/a/b:v1", *flag, "ctx")
         assert done.returncode == 1 and f"{flag[0]} goes with --job" in done.stderr and not calls
