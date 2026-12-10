@@ -121,7 +121,7 @@ def kaniko_spec(
     namespace: str | None = None,
 ) -> dict:
     """The `run_job` arguments of a Kaniko build of `images` (one repository). With `push`, the Job declares
-    that repository as a read-write container volume: the platform mounts its push credential there."""
+    that repository as a read-write `dockerconfigjson` volume: the platform mounts its push credential there."""
     from huggingface_hub import Volume
 
     command = ["/kaniko/executor", f"--context=dir://{CONTEXT}", f"--dockerfile={dockerfile}"]
@@ -130,7 +130,7 @@ def kaniko_spec(
     command += [f"--destination={image.tagged()}" for image in images]
     volumes = [context]
     if push:
-        repo = Volume(type="container", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
+        repo = Volume(type="dockerconfigjson", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
         volumes.append(repo)
     else:
         command.append("--no-push")

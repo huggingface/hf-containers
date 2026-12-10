@@ -596,7 +596,7 @@ def test_build_job(build_job):
         "--destination=cr.hf.co/a/b:v2",
     ]
     assert seen["spec"]["volumes"][1].to_dict() == {
-        "type": "container",
+        "type": "dockerconfigjson",
         "source": "a/b",
         "mountPath": "/kaniko/.docker",
         "readOnly": False,

@@ -128,7 +128,10 @@ def test_the_kaniko_job_spec(monkeypatch):
             "--destination=cr.hf.co/a/b:v1",
             "--destination=cr.hf.co/a/b:latest",
         ],
-        "volumes": [CONTEXT, Volume(type="container", source="a/b", mount_path="/kaniko/.docker", read_only=False)],
+        "volumes": [
+            CONTEXT,
+            Volume(type="dockerconfigjson", source="a/b", mount_path="/kaniko/.docker", read_only=False),
+        ],
         "timeout": "3h",
         "name": "build-a-b",
         "flavor": "cpu-upgrade",
