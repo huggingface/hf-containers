@@ -119,6 +119,7 @@ def kaniko_spec(
     flavor: str | None = None,
     timeout: str | None = None,
     push: bool = True,
+    namespace: str | None = None,
 ) -> dict:
     """The `run_job` arguments of a Kaniko build of `images` (one repository). With `push`, the Job declares
     that repository as a read-write container volume: the platform mounts its push credential there."""
@@ -136,7 +137,8 @@ def kaniko_spec(
         command.append("--no-push")
     name = re.sub(r"[^a-zA-Z0-9_-]", "-", f"build-{images[0].repo}")
     spec = {"image": kaniko_image(), "command": command, "volumes": volumes, "timeout": timeout or TIMEOUT}
-    return spec | {"name": name, **({"flavor": flavor} if flavor else {})}
+    spec |= {"name": name, **({"flavor": flavor} if flavor else {})}
+    return spec | ({"namespace": namespace} if namespace else {})
 
 
 def build_in_job(api: HfApi, spec: dict, detach: bool, push: bool = True) -> str | None:
@@ -175,8 +177,9 @@ def build_job(
     timeout: str | None,
     push: bool,
     detach: bool,
+    namespace: str | None = None,
 ) -> str | None:
-    """Syncs or mounts the context and runs the Kaniko build: `build_in_job`."""
-    volume = context_volume(api, args.context, args.dockerfile, CONTEXT)
-    spec = kaniko_spec(images, volume, args.dockerfile, args.build_args, flavor, timeout, push)
+    """Syncs or mounts the context and runs the Kaniko build in `namespace` (default: the user's): `build_in_job`."""
+    volume = context_volume(api, args.context, args.dockerfile, CONTEXT, namespace)
+    spec = kaniko_spec(images, volume, args.dockerfile, args.build_args, flavor, timeout, push, namespace)
     return build_in_job(api, spec, detach, push)

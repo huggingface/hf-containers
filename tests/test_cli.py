@@ -564,8 +564,8 @@ def build_job(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("HF_CONTAINER_KANIKO_IMAGE", raising=False)
     monkeypatch.setattr(cli, "create_repo", lambda token, name, body: seen.update(repo=(name, body)) or None)
 
-    def context_volume(api, context, dockerfile, mount_path):
-        seen["context"] = (context, dockerfile)
+    def context_volume(api, context, dockerfile, mount_path, namespace):
+        seen.update(context=(context, dockerfile), artifacts=namespace)
         return Volume(type="bucket", source="a/ctx", mount_path=mount_path, read_only=True)
 
     def build_in_job(api, spec, detach, push):
@@ -601,7 +601,14 @@ def test_build_job(build_job):
         "mountPath": "/kaniko/.docker",
         "readOnly": False,
     }
-    assert "secrets" not in seen["spec"] and not seen["detach"]
+    assert "secrets" not in seen["spec"] and "namespace" not in seen["spec"] and not seen["detach"]
+    assert seen["artifacts"] is None
+
+
+def test_build_job_in_a_namespace(build_job):
+    done, seen = build_job("-t", "cr.hf.co/acme/app", "--namespace", "acme", "app")
+    assert done.exit_code == 0, done.output
+    assert (seen["spec"]["namespace"], seen["artifacts"]) == ("acme", "acme")
 
 
 def test_build_job_options(build_job, monkeypatch):
@@ -645,6 +652,12 @@ def test_build_job_without_push_creates_nothing(build_job):
 
 
 def test_job_options_go_with_job(hfi):
-    for flag in (["--flavor", "cpu-upgrade"], ["--timeout", "1h"], ["--detach"], ["--no-push"]):
+    for flag in (
+        ["--flavor", "cpu-upgrade"],
+        ["--timeout", "1h"],
+        ["--detach"],
+        ["--no-push"],
+        ["--namespace", "acme"],
+    ):
         done, calls = hfi("build", "-t", "cr.hf.co/a/b:v1", *flag, "ctx")
         assert done.returncode == 1 and f"{flag[0]} goes with --job" in done.stderr and not calls

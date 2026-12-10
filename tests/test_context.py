@@ -155,6 +155,18 @@ def test_a_remote_context_is_a_repo_or_bucket(uri):
         remote_context(uri, "/workspace")
 
 
+def test_a_local_context_syncs_to_its_namespaces_artifacts(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "Dockerfile").write_text("FROM scratch")
+
+    class OrgBucket(FakeBucket):
+        def create_bucket(self, bucket_id, exist_ok, private):
+            assert (bucket_id, exist_ok, private) == ("acme/jobs-artifacts", True, True)
+
+    volume = context_volume(OrgBucket(), str(tmp_path / "app"), "Dockerfile", "/workspace", "acme")
+    assert volume.source == "acme/jobs-artifacts"
+
+
 def test_a_context_is_a_directory_or_an_hf_uri(tmp_path):
     with pytest.raises(click.ClickException, match="a local directory or hf://"):
         context_volume(FakeBucket(), str(tmp_path / "missing"), "Dockerfile", "/workspace")

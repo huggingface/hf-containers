@@ -157,6 +157,11 @@ def repo_url(name: str) -> str:
 @click.option("--timeout", help=f"With --job: the Job's limit, e.g. 30m, 3h (default: {TIMEOUT}).")
 @click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
 @click.option("--no-push", is_flag=True, help="With --job: build without pushing, to check the Dockerfile.")
+@click.option(
+    "--namespace",
+    help="With --job: the user or organization the Job runs in and is billed to, whose jobs-artifacts bucket "
+    "a local CONTEXT syncs to (default: yours).",
+)
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def build(
@@ -167,6 +172,7 @@ def build(
     timeout: str | None,
     detach: bool,
     no_push: bool,
+    namespace: str | None,
     args: tuple[str, ...],
 ) -> None:
     """Build with `docker buildx build` and push: no gzip, only new chunks are uploaded.
@@ -182,16 +188,16 @@ def build(
     if any((i.registry, i.repo) != (first.registry, first.repo) for i in images[1:]):
         raise click.ClickException("all -t/--tag values must target the same repository")
     if job:
-        build_with_job(token, images, JobArgs.parse(args), flavor, timeout, not no_push, detach)
+        build_with_job(token, images, JobArgs.parse(args), flavor, timeout, not no_push, detach, namespace)
         return
-    if own := next(
-        (
-            o
-            for o, v in (("--flavor", flavor), ("--timeout", timeout), ("--detach", detach), ("--no-push", no_push))
-            if v
-        ),
-        None,
-    ):
+    job_only = {
+        "--flavor": flavor,
+        "--timeout": timeout,
+        "--detach": detach,
+        "--no-push": no_push,
+        "--namespace": namespace,
+    }
+    if own := next((o for o, v in job_only.items() if v), None):
         raise click.ClickException(f"{own} goes with --job")
     if own := next((a for a in args if a.split("=")[0] in BUILD_FLAGS), None):
         raise click.ClickException(f"{own} is set by hf containers build")
@@ -241,6 +247,7 @@ def build_with_job(
     timeout: str | None,
     push: bool,
     detach: bool,
+    namespace: str | None,
 ) -> None:
     """Creates the repo when missing, syncs or mounts the context, and runs the Kaniko Job."""
     from huggingface_hub import HfApi
@@ -254,7 +261,7 @@ def build_with_job(
         raise click.ClickException("build --job needs a Hugging Face token: hf auth login, HF_TOKEN or --token")
     if push and (url := create_repo(token, first.repo, {"private": True})):
         click.echo(f"Created the private repository {url}", err=True)
-    if out := build_job(HfApi(token=token), images, args, flavor, timeout, push, detach):
+    if out := build_job(HfApi(token=token), images, args, flavor, timeout, push, detach, namespace):
         click.echo(out)
 
 

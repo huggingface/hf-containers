@@ -94,6 +94,9 @@ $ hf containers build --job -t cr.hf.co/acme/app:v2 -t cr.hf.co/acme/app:latest 
   credential for this one repository: build only Dockerfiles and contexts you trust.
 - It runs on cpu-basic and stops after 2 hours unless `--flavor` and `--timeout` say otherwise; its logs
   are streamed, and the digest printed. `--detach` prints the Job's ID instead. Ctrl-C leaves it running.
+- **`--namespace`** runs the Job in an organization (or another namespace of yours), billed to it, and
+  syncs a local context to that namespace's `jobs-artifacts`, as `hf jobs run --namespace` does. The
+  default is your own.
 - **Unlike `build`**, Kaniko pushes gzip layers: they don't deduplicate through Xet. The image is for the
   Job's platform (linux/amd64). Docker Hub images are pulled through `mirror.gcr.io`.
 - The Kaniko image is pinned by digest: `cr.hf.co/huggingface/kaniko`, a copy of

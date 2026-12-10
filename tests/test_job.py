@@ -135,6 +135,7 @@ def test_the_kaniko_job_spec(monkeypatch):
     }
     assert "@sha256:" in KANIKO_IMAGE
     assert "secrets" not in spec and "env" not in spec
+    assert kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], namespace="acme")["namespace"] == "acme"
 
 
 def test_a_kaniko_job_without_push_gets_no_credential(monkeypatch):

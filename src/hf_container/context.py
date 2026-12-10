@@ -149,14 +149,15 @@ class LocalContext:
         return Volume(type="bucket", source=self.bucket, mount_path=mount_path, path=self.folder, read_only=True)
 
 
-def context_volume(api: HfApi, context: str, dockerfile: str, mount_path: str) -> Volume:
-    """The context as a Job volume at `mount_path`: `hf://...` as it is, a local directory synced first."""
+def context_volume(api: HfApi, context: str, dockerfile: str, mount_path: str, namespace: str | None = None) -> Volume:
+    """The context as a Job volume at `mount_path`: `hf://...` as it is, a local directory synced first to
+    `namespace`'s (default: the user's) `jobs-artifacts`."""
     if context.startswith("hf://"):
         return remote_context(context, mount_path)
     if not Path(context).expanduser().is_dir():
         raise click.ClickException(f"{context}: the context is a local directory or hf://... (a repo or bucket)")
-    user = api.whoami()["name"]
-    return LocalContext(Path(context), dockerfile, f"{user}/{ARTIFACTS}").sync(api, mount_path)
+    owner = namespace or api.whoami()["name"]
+    return LocalContext(Path(context), dockerfile, f"{owner}/{ARTIFACTS}").sync(api, mount_path)
 
 
 @dataclass
