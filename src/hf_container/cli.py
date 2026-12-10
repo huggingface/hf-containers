@@ -253,8 +253,10 @@ def build_with_job(
     from huggingface_hub import HfApi
 
     first = images[0]
-    if first.registry != HF_REGISTRY:
-        raise click.ClickException(f"build --job pushes to {HF_REGISTRY}, not {first.registry}")
+    if not gets_hf_token(first.registry):
+        raise click.ClickException(
+            f"build --job pushes to {HF_REGISTRY} or a registry in HF_CONTAINER_TOKEN_REGISTRIES, not {first.registry}"
+        )
     if any(i.digest for i in images):
         raise click.ClickException("build --job pushes to tags, not digests")
     if not (token := hf_token(token)):

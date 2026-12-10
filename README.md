@@ -138,7 +138,7 @@ it is the `HF_TOKEN` secret, read by `hf-container-helper --hostless`). The help
 | `HF_CONTAINER_HELPER_BIN` | downloaded from the helper image (which must then be pinned by digest) | the helper binary `copy` runs |
 | `HF_CONTAINER_CONTAINERD_ADDRESS` | from `docker info` | containerd's socket, on the daemon's host |
 | `HF_CONTAINER_INSECURE_REGISTRIES` | | comma-separated `host:port` served over plain HTTP (loopback always is) |
-| `HF_CONTAINER_TOKEN_REGISTRIES` | | comma-separated `host:port` that get the Hugging Face token besides cr.hf.co (dev registries), at an https token endpoint, or any for a plain-HTTP registry |
+| `HF_CONTAINER_TOKEN_REGISTRIES` | | comma-separated `host:port` that get the Hugging Face token besides cr.hf.co (dev registries), at an https token endpoint, or any for a plain-HTTP registry; `build --job` pushes to them too |
 | `HF_CONTAINER_LOG` | `warn` | the helper's log filter (`RUST_LOG` syntax) |
 | `HF_XET_*` | | xet-core settings, passed to the helper |
 

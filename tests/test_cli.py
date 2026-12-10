@@ -627,7 +627,10 @@ def test_build_job_options(build_job, monkeypatch):
 @pytest.mark.parametrize(
     ("args", "refusal"),
     [
-        (["-t", "ghcr.io/a/b", "app"], "pushes to cr.hf.co, not ghcr.io"),
+        (
+            ["-t", "ghcr.io/a/b", "app"],
+            "pushes to cr.hf.co or a registry in HF_CONTAINER_TOKEN_REGISTRIES, not ghcr.io",
+        ),
         (["-t", f"cr.hf.co/a/b@{DIGEST}", "app"], "pushes to tags, not digests"),
         (["-t", "cr.hf.co/a/b", "-t", "cr.hf.co/a/c", "app"], "same repository"),
         (["-t", "cr.hf.co/a/b", "app", "--platform", "linux/arm64"], "--platform: build --job takes CONTEXT"),
@@ -642,6 +645,15 @@ def test_build_job_refusals(build_job, args, refusal):
     done, seen = build_job(*args)
     assert done.exit_code == 1 and refusal in done.output, done.output
     assert "spec" not in seen
+
+
+def test_build_job_pushes_to_a_registry_that_takes_the_hf_token(build_job, monkeypatch):
+    monkeypatch.setenv("HF_CONTAINER_TOKEN_REGISTRIES", "registry.staging.example")
+    done, seen = build_job("-t", "registry.staging.example/a/b:v1", "app")
+    assert done.exit_code == 0, done.output
+    assert seen["repo"] == ("a/b", {"private": True})
+    assert seen["spec"]["command"][-1] == "--destination=registry.staging.example/a/b:v1"
+    assert seen["spec"]["volumes"][1].source == "a/b"
 
 
 def test_build_job_without_push_creates_nothing(build_job):
