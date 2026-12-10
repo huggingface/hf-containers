@@ -33,7 +33,6 @@ REGISTRY_MIRROR = "mirror.gcr.io"
 """Pulls of Docker Hub images: Jobs share their egress, and Docker Hub limits anonymous pulls by address."""
 PUSHED = re.compile(r"Pushed \S+@(sha256:[0-9a-f]{64})")
 """Kaniko's log line for each destination it pushed, with the digest."""
-"""Kaniko's log line for each destination it pushed, with the digest."""
 
 
 @dataclass
