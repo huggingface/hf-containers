@@ -163,13 +163,13 @@ def kaniko_spec(
     namespace: str | None = None,
 ) -> dict:
     """The `run_job` arguments of a Kaniko build of `images` (one repository). The Job declares that repository
-    as a read-write `dockerconfigjson` volume: the platform mounts its push credential there."""
+    as a read-write `container-creds` volume: the platform mounts its push credential there."""
     from huggingface_hub import Volume
 
     command = ["/kaniko/executor", f"--context=dir://{CONTEXT}", *flags]
     command += [f"--registry-mirror={REGISTRY_MIRROR}", "--push-retry=3"]
     command += [f"--destination={image.tagged()}" for image in images]
-    repo = Volume(type="dockerconfigjson", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
+    repo = Volume(type="container-creds", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
     name = re.sub(r"[^a-zA-Z0-9_-]", "-", f"build-{images[0].repo}")
     kaniko = os.environ.get("HF_CONTAINER_KANIKO_IMAGE") or KANIKO_IMAGE
     spec = {"image": kaniko, "command": command, "volumes": [context, repo], "timeout": timeout or TIMEOUT}

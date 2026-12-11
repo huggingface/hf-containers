@@ -604,7 +604,7 @@ def test_build_job(build_job):
     assert spec["command"][-2:] == ["--destination=cr.hf.co/a/b:v1", "--destination=cr.hf.co/a/b:v2"]
     assert [v.to_dict() for v in spec["volumes"]] == [
         {"type": "bucket", "source": "a/ctx", "path": "app", "mountPath": "/workspace", "readOnly": True},
-        {"type": "dockerconfigjson", "source": "a/b", "mountPath": "/kaniko/.docker", "readOnly": False},
+        {"type": "container-creds", "source": "a/b", "mountPath": "/kaniko/.docker", "readOnly": False},
     ]
     assert not {"secrets", "env", "namespace"} & spec.keys() and not seen["detach"]
 

@@ -136,7 +136,7 @@ def test_the_kaniko_job_spec(monkeypatch):
         ],
         "volumes": [
             CONTEXT,
-            Volume(type="dockerconfigjson", source="a/b", mount_path="/kaniko/.docker", read_only=False),
+            Volume(type="container-creds", source="a/b", mount_path="/kaniko/.docker", read_only=False),
         ],
         "timeout": "3h",
         "name": "build-a-b",
