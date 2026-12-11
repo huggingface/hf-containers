@@ -102,7 +102,7 @@ it is the `HF_TOKEN` secret, read by `hf-container-helper --hostless`). The help
   `--token`. Pushes need the repository to exist: `hf containers create`, the
   [Hub](https://huggingface.co/new-container) or its API create it.
 - The helper image, pulled on first use without registry credentials:
-  `cr.hf.co/huggingface/hf-container-helper` (public, linux/amd64 and linux/arm64, plus the darwin
+  `cr.hf.co/huggingface/hf-containers-helper` (public, linux/amd64 and linux/arm64, plus the darwin
   binaries `copy` runs), pinned by digest for each version.
 
 ## Configuration

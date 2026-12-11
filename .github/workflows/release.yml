@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 env:
-  IMAGE: cr.hf.co/huggingface/hf-container-helper
+  IMAGE: cr.hf.co/huggingface/hf-containers-helper
 
 jobs:
   version:
