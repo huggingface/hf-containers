@@ -7,7 +7,7 @@ import pytest
 from huggingface_hub import JobStage, Volume
 
 from hf_container._pin import KANIKO_IMAGE
-from hf_container.job import build_in_job, copy_in_job, kaniko_spec
+from hf_container.job import build_in_job, context_volume, copy_in_job, kaniko_args, kaniko_spec
 from hf_container.reference import ImageRef
 
 DIGEST = "sha256:" + "a" * 64
@@ -114,15 +114,14 @@ IMAGES = [ImageRef.parse("cr.hf.co/a/b:v1"), ImageRef.parse("cr.hf.co/a/b")]
 
 def test_the_kaniko_job_spec(monkeypatch):
     monkeypatch.delenv("HF_CONTAINER_KANIKO_IMAGE", raising=False)
-    spec = kaniko_spec(IMAGES, CONTEXT, "docker/Dockerfile", ["A=1", "B=x y"], flavor="cpu-upgrade", timeout="3h")
+    flags = ["--dockerfile=docker/Dockerfile", "--build-arg=A=1"]
+    spec = kaniko_spec(IMAGES, CONTEXT, flags, flavor="cpu-upgrade", timeout="3h", namespace="acme")
     assert spec == {
         "image": KANIKO_IMAGE,
         "command": [
             "/kaniko/executor",
             "--context=dir:///workspace",
-            "--dockerfile=docker/Dockerfile",
-            "--build-arg=A=1",
-            "--build-arg=B=x y",
+            *flags,
             "--registry-mirror=mirror.gcr.io",
             "--push-retry=3",
             "--destination=cr.hf.co/a/b:v1",
@@ -135,23 +134,88 @@ def test_the_kaniko_job_spec(monkeypatch):
         "timeout": "3h",
         "name": "build-a-b",
         "flavor": "cpu-upgrade",
+        "namespace": "acme",
     }
     assert "@sha256:" in KANIKO_IMAGE
-    assert "secrets" not in spec and "env" not in spec
-    assert kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], namespace="acme")["namespace"] == "acme"
 
 
-def test_a_kaniko_job_without_push_gets_no_credential(monkeypatch):
+def test_the_kaniko_job_defaults(monkeypatch):
     monkeypatch.setenv("HF_CONTAINER_KANIKO_IMAGE", "kaniko:test")
-    spec = kaniko_spec(IMAGES[:1], CONTEXT, "Dockerfile", [], push=False)
-    assert spec["image"] == "kaniko:test" and spec["timeout"] == "2h" and "flavor" not in spec
-    assert spec["volumes"] == [CONTEXT]
-    assert spec["command"][-1] == "--no-push"
+    spec = kaniko_spec(IMAGES[:1], CONTEXT, [])
+    assert spec["image"] == "kaniko:test" and spec["timeout"] == "2h"
+    assert not {"flavor", "namespace", "secrets", "env"} & spec.keys()
+
+
+@pytest.mark.parametrize(
+    ("args", "parsed"),
+    [
+        (("hf://buckets/a/b/app",), ("hf://buckets/a/b/app", [])),
+        (
+            ("-f", "docker/api", "hf://a/m", "--build-arg", "A=1", "--build-arg=B=x y", "--file=api2", "-fapi3"),
+            (
+                "hf://a/m",
+                [
+                    "--dockerfile=docker/api",
+                    "--build-arg=A=1",
+                    "--build-arg=B=x y",
+                    "--dockerfile=api2",
+                    "--dockerfile=api3",
+                ],
+            ),
+        ),
+    ],
+)
+def test_kaniko_args(args, parsed):
+    assert kaniko_args(args) == parsed
+
+
+@pytest.mark.parametrize(
+    ("args", "refusal"),
+    [
+        (("app", "--platform", "linux/arm64"), "--platform: build --job takes CONTEXT, -f and --build-arg"),
+        (("a", "b"), "takes one CONTEXT"),
+        ((), "takes one CONTEXT"),
+        (("a", "-f"), "-f takes a value"),
+        (("a", "--build-arg", "HOME"), "--build-arg HOME: build --job takes NAME=VALUE"),
+    ],
+)
+def test_kaniko_args_refusals(args, refusal):
+    with pytest.raises(click.ClickException, match=refusal):
+        kaniko_args(args)
+
+
+@pytest.mark.parametrize(
+    ("uri", "volume"),
+    [
+        ("hf://buckets/a/b/app", {"type": "bucket", "source": "a/b", "path": "app"}),
+        (
+            "hf://datasets/a/ds@v1/docker/api",
+            {"type": "dataset", "source": "a/ds", "revision": "v1", "path": "docker/api"},
+        ),
+        ("hf://spaces/a/s", {"type": "space", "source": "a/s"}),
+        ("hf://a/m", {"type": "model", "source": "a/m"}),
+    ],
+)
+def test_the_context_is_mounted_read_only(uri, volume):
+    assert context_volume(uri).to_dict() == volume | {"mountPath": "/workspace", "readOnly": True}
+
+
+@pytest.mark.parametrize(
+    ("uri", "refusal"),
+    [
+        ("./app", "for a local folder, hf buckets sync it first"),
+        ("hf://kernels/a/k", "bucket, model, dataset or Space folder"),
+        ("hf://buckets/a", "hf://buckets/a"),
+    ],
+)
+def test_the_context_is_a_bucket_or_repo_folder(uri, refusal):
+    with pytest.raises(click.ClickException, match=refusal):
+        context_volume(uri)
 
 
 def test_build_in_job(api, capsys):
     fake = api(kaniko_logs())
-    spec = kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [])
+    spec = kaniko_spec(IMAGES, CONTEXT, [])
     assert build_in_job(fake, spec, detach=False) == DIGEST
     assert fake.run == spec
     err = capsys.readouterr().err
@@ -160,24 +224,17 @@ def test_build_in_job(api, capsys):
 
 def test_build_in_job_detached(api, capsys):
     fake = api([])
-    assert build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=True) == "alice/j1"
+    assert build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, []), detach=True) == "alice/j1"
     assert "hf jobs logs -f alice/j1" in capsys.readouterr().err
 
 
 def test_a_failed_build(api):
     fake = api(["error building image: parsing dockerfile"], stage=JobStage.ERROR, message="exit code 1")
     with pytest.raises(click.ClickException, match=r"the build Job .* ended ERROR: exit code 1$"):
-        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=False)
+        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, []), detach=False)
 
 
-def test_a_build_with_push_needs_a_digest(api):
+def test_a_build_needs_a_digest(api):
     fake = api(["INFO[0003] Skipping push to container registry due to --no-push flag"])
     with pytest.raises(click.ClickException, match="gave no digest"):
-        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, "Dockerfile", []), detach=False)
-
-
-def test_a_build_without_push_gives_no_digest(api, capsys):
-    fake = api(["INFO[0003] Skipping push to container registry due to --no-push flag"])
-    spec = kaniko_spec(IMAGES, CONTEXT, "Dockerfile", [], push=False)
-    assert build_in_job(fake, spec, detach=False, push=False) is None
-    assert "Built, not pushed" in capsys.readouterr().err
+        build_in_job(fake, kaniko_spec(IMAGES, CONTEXT, []), detach=False)

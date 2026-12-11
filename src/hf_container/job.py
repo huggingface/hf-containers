@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 import click
 
 from ._pin import KANIKO_IMAGE
-from .context import JobArgs, context_volume
 from .helper import Running, forwarded
 from .progress import Progress
 from .reference import ImageRef
@@ -106,43 +105,73 @@ def copy_in_job(image: str, op: list[str], token: str | None, login: dict[str, s
     return digest
 
 
-def kaniko_image() -> str:
-    return os.environ.get("HF_CONTAINER_KANIKO_IMAGE") or KANIKO_IMAGE
+def kaniko_args(args: tuple[str, ...]) -> tuple[str, list[str]]:
+    """CONTEXT, and the Kaniko flags of -f and --build-arg NAME=VALUE, from the ARGS of `build --job`."""
+    contexts, flags = [], []
+    it = iter(args)
+    for a in it:
+        name, eq, value = a.partition("=") if a.startswith("--") else (a[:2], "", a[2:])
+        name = {"-f": "--dockerfile", "--file": "--dockerfile"}.get(name, name)
+        if name not in ("--dockerfile", "--build-arg"):
+            if a.startswith("-"):
+                raise click.ClickException(f"{a}: build --job takes CONTEXT, -f and --build-arg")
+            contexts.append(a)
+            continue
+        if not (eq or value) and (value := next(it, None)) is None:
+            raise click.ClickException(f"{a} takes a value")
+        if name == "--build-arg" and "=" not in value:
+            raise click.ClickException(f"--build-arg {value}: build --job takes NAME=VALUE")
+        flags.append(f"{name}={value}")
+    if len(contexts) != 1:
+        raise click.ClickException("build --job takes one CONTEXT: hf://...")
+    return contexts[0], flags
+
+
+def context_volume(uri: str) -> Volume:
+    """The context, `hf://{buckets,models,datasets,spaces}/...`, mounted read-only."""
+    from huggingface_hub import Volume
+    from huggingface_hub.errors import HfUriError
+    from huggingface_hub.utils import parse_hf_uri
+
+    if not uri.startswith("hf://"):
+        raise click.ClickException(f"{uri}: the context is hf://...; for a local folder, hf buckets sync it first")
+    try:
+        parsed = parse_hf_uri(uri)
+    except HfUriError as e:
+        raise click.ClickException(str(e)) from None
+    if parsed.type not in ("bucket", "model", "dataset", "space"):
+        raise click.ClickException(f"{uri}: the context is a bucket, model, dataset or Space folder")
+    path = parsed.path_in_repo or None
+    return Volume(
+        type=parsed.type, source=parsed.id, mount_path=CONTEXT, revision=parsed.revision, path=path, read_only=True
+    )
 
 
 def kaniko_spec(
     images: list[ImageRef],
     context: Volume,
-    dockerfile: str,
-    build_args: list[str],
+    flags: list[str],
     flavor: str | None = None,
     timeout: str | None = None,
-    push: bool = True,
     namespace: str | None = None,
 ) -> dict:
-    """The `run_job` arguments of a Kaniko build of `images` (one repository). With `push`, the Job declares
-    that repository as a read-write `dockerconfigjson` volume: the platform mounts its push credential there."""
+    """The `run_job` arguments of a Kaniko build of `images` (one repository). The Job declares that repository
+    as a read-write `dockerconfigjson` volume: the platform mounts its push credential there."""
     from huggingface_hub import Volume
 
-    command = ["/kaniko/executor", f"--context=dir://{CONTEXT}", f"--dockerfile={dockerfile}"]
-    command += [f"--build-arg={arg}" for arg in build_args]
+    command = ["/kaniko/executor", f"--context=dir://{CONTEXT}", *flags]
     command += [f"--registry-mirror={REGISTRY_MIRROR}", "--push-retry=3"]
     command += [f"--destination={image.tagged()}" for image in images]
-    volumes = [context]
-    if push:
-        repo = Volume(type="dockerconfigjson", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
-        volumes.append(repo)
-    else:
-        command.append("--no-push")
+    repo = Volume(type="dockerconfigjson", source=images[0].repo, mount_path=DOCKER_CONFIG, read_only=False)
     name = re.sub(r"[^a-zA-Z0-9_-]", "-", f"build-{images[0].repo}")
-    spec = {"image": kaniko_image(), "command": command, "volumes": volumes, "timeout": timeout or TIMEOUT}
+    kaniko = os.environ.get("HF_CONTAINER_KANIKO_IMAGE") or KANIKO_IMAGE
+    spec = {"image": kaniko, "command": command, "volumes": [context, repo], "timeout": timeout or TIMEOUT}
     spec |= {"name": name, **({"flavor": flavor} if flavor else {})}
     return spec | ({"namespace": namespace} if namespace else {})
 
 
-def build_in_job(api: HfApi, spec: dict, detach: bool, push: bool = True) -> str | None:
-    """Runs the Kaniko build of `spec`; returns the digest it pushed, None without `push`, or the Job's ref
-    with `detach`."""
+def build_in_job(api: HfApi, spec: dict, detach: bool) -> str:
+    """Runs the Kaniko build of `spec`; returns the digest it pushed, or the Job's ref with `detach`."""
     job = Job(api, api.run_job(**spec), "build")
     click.echo(f"Building in Job {job.info.url}", err=True)
     if detach:
@@ -160,25 +189,6 @@ def build_in_job(api: HfApi, spec: dict, detach: bool, push: bool = True) -> str
             click.echo(line, err=True)
 
     job.follow(read)
-    if not push:
-        click.echo("Built, not pushed (--no-push)", err=True)
-        return None
     if digest is None:
         raise job.no_digest()
     return digest
-
-
-def build_job(
-    api: HfApi,
-    images: list[ImageRef],
-    args: JobArgs,
-    flavor: str | None,
-    timeout: str | None,
-    push: bool,
-    detach: bool,
-    namespace: str | None = None,
-) -> str | None:
-    """Syncs or mounts the context and runs the Kaniko build in `namespace` (default: the user's): `build_in_job`."""
-    volume = context_volume(api, args.context, args.dockerfile, CONTEXT, namespace)
-    spec = kaniko_spec(images, volume, args.dockerfile, args.build_args, flavor, timeout, push, namespace)
-    return build_in_job(api, spec, detach, push)

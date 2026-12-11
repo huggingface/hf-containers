@@ -552,30 +552,21 @@ def test_delete_needs_a_token(hfi, hub, tmp_path):
 
 
 @pytest.fixture
-def build_job(monkeypatch, tmp_path: Path):
-    """Runs `build --job` in this process: records the repository it creates and the Job it starts."""
+def build_job(monkeypatch):
+    """Runs `build --job` in this process: records the Job it starts."""
     from click.testing import CliRunner
-    from huggingface_hub import Volume
 
-    from hf_container import cli, job
+    from hf_container import cli
 
     seen = {}
     monkeypatch.setenv("HF_TOKEN", "hf_test")
     monkeypatch.delenv("HF_CONTAINER_KANIKO_IMAGE", raising=False)
-    monkeypatch.setattr(cli, "create_repo", lambda token, name, body: seen.update(repo=(name, body)) or None)
 
-    def context_volume(api, context, dockerfile, mount_path, namespace):
-        seen.update(context=(context, dockerfile), artifacts=namespace)
-        return Volume(type="bucket", source="a/ctx", mount_path=mount_path, read_only=True)
-
-    def build_in_job(api, spec, detach, push):
+    def build_in_job(api, spec, detach):
         seen.update(spec=spec, detach=detach)
-        return DIGEST if push else None
+        return DIGEST
 
-    monkeypatch.setattr(job, "context_volume", context_volume)
-    monkeypatch.setattr(job, "build_in_job", build_in_job)
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "app" / "docker").mkdir(parents=True)
+    monkeypatch.setattr(cli, "build_in_job", build_in_job)
 
     def run(*args: str):
         seen.clear()
@@ -586,59 +577,45 @@ def build_job(monkeypatch, tmp_path: Path):
 
 
 def test_build_job(build_job):
-    done, seen = build_job("-t", "cr.hf.co/a/b:v1", "-t", "cr.hf.co/a/b:v2", "app", "--build-arg", "X=1")
+    args = ["-t", "cr.hf.co/a/b:v1", "-t", "cr.hf.co/a/b:v2", "hf://buckets/a/ctx/app", "--build-arg", "X=1"]
+    done, seen = build_job(*args, "-f", "docker/api")
     assert (done.exit_code, done.output) == (0, f"{DIGEST}\n"), done.output
-    assert seen["repo"] == ("a/b", {"private": True})
-    assert seen["context"] == ("app", "Dockerfile")
-    command = seen["spec"]["command"]
-    assert "--build-arg=X=1" in command and command[-2:] == [
-        "--destination=cr.hf.co/a/b:v1",
-        "--destination=cr.hf.co/a/b:v2",
-    ]
-    assert seen["spec"]["volumes"][1].to_dict() == {
-        "type": "dockerconfigjson",
-        "source": "a/b",
-        "mountPath": "/kaniko/.docker",
-        "readOnly": False,
-    }
-    assert "secrets" not in seen["spec"] and "namespace" not in seen["spec"] and not seen["detach"]
-    assert seen["artifacts"] is None
-
-
-def test_build_job_in_a_namespace(build_job):
-    done, seen = build_job("-t", "cr.hf.co/acme/app", "--namespace", "acme", "app")
-    assert done.exit_code == 0, done.output
-    assert (seen["spec"]["namespace"], seen["artifacts"]) == ("acme", "acme")
-
-
-def test_build_job_options(build_job, monkeypatch):
-    monkeypatch.setenv("FROM_ENV", "y")
-    args = ["-t", "cr.hf.co/a/b", "--flavor", "cpu-upgrade", "--timeout", "3h", "--detach", "-f", "app/docker/api"]
-    done, seen = build_job(*args, "--build-arg=A=1", "--build-arg", "FROM_ENV", "--build-arg", "UNSET", "app")
-    assert done.exit_code == 0, done.output
-    assert seen["context"] == ("app", "docker/api")
     spec = seen["spec"]
-    assert (spec["flavor"], spec["timeout"], seen["detach"]) == ("cpu-upgrade", "3h", True)
-    assert [a for a in spec["command"] if a.startswith("--build-arg")] == ["--build-arg=A=1", "--build-arg=FROM_ENV=y"]
-    _, seen = build_job("-t", "cr.hf.co/a/b", "hf://buckets/a/b/app", "--file=docker/api")
-    assert seen["context"] == ("hf://buckets/a/b/app", "docker/api")
+    assert spec["command"][2:4] == ["--build-arg=X=1", "--dockerfile=docker/api"]
+    assert spec["command"][-2:] == ["--destination=cr.hf.co/a/b:v1", "--destination=cr.hf.co/a/b:v2"]
+    assert [v.to_dict() for v in spec["volumes"]] == [
+        {"type": "bucket", "source": "a/ctx", "path": "app", "mountPath": "/workspace", "readOnly": True},
+        {"type": "dockerconfigjson", "source": "a/b", "mountPath": "/kaniko/.docker", "readOnly": False},
+    ]
+    assert not {"secrets", "env", "namespace"} & spec.keys() and not seen["detach"]
+
+
+def test_build_job_options(build_job):
+    args = ["--flavor", "cpu-upgrade", "--timeout", "3h", "--detach", "--namespace", "acme"]
+    done, seen = build_job("-t", "cr.hf.co/acme/app", *args, "hf://datasets/acme/src")
+    assert done.exit_code == 0, done.output
+    spec = seen["spec"]
+    assert (spec["flavor"], spec["timeout"], spec["namespace"], seen["detach"]) == ("cpu-upgrade", "3h", "acme", True)
+
+
+def test_build_job_pushes_to_a_registry_that_takes_the_hf_token(build_job, monkeypatch):
+    monkeypatch.setenv("HF_CONTAINER_TOKEN_REGISTRIES", "registry.staging.example")
+    done, seen = build_job("-t", "registry.staging.example/a/b:v1", "hf://buckets/a/ctx")
+    assert done.exit_code == 0, done.output
+    assert seen["spec"]["command"][-1] == "--destination=registry.staging.example/a/b:v1"
 
 
 @pytest.mark.parametrize(
     ("args", "refusal"),
     [
         (
-            ["-t", "ghcr.io/a/b", "app"],
+            ["-t", "ghcr.io/a/b", "hf://a/m"],
             "pushes to cr.hf.co or a registry in HF_CONTAINER_TOKEN_REGISTRIES, not ghcr.io",
         ),
-        (["-t", f"cr.hf.co/a/b@{DIGEST}", "app"], "pushes to tags, not digests"),
-        (["-t", "cr.hf.co/a/b", "-t", "cr.hf.co/a/c", "app"], "same repository"),
-        (["-t", "cr.hf.co/a/b", "app", "--platform", "linux/arm64"], "--platform: build --job takes CONTEXT"),
-        (["-t", "cr.hf.co/a/b", "app", "other"], "takes one CONTEXT"),
-        (["-t", "cr.hf.co/a/b"], "takes one CONTEXT"),
-        (["-t", "cr.hf.co/a/b", "app", "-f"], "-f takes a value"),
-        (["-t", "cr.hf.co/a/b", "app", "-f", "/etc/Dockerfile"], "must be inside app"),
-        (["-t", "cr.hf.co/a/b", "hf://buckets/a/b", "-f", "../Dockerfile"], "must be a path inside the context"),
+        (["-t", f"cr.hf.co/a/b@{DIGEST}", "hf://a/m"], "pushes to tags, not digests"),
+        (["-t", "cr.hf.co/a/b", "-t", "cr.hf.co/a/c", "hf://a/m"], "same repository"),
+        (["-t", "cr.hf.co/a/b", "./app"], "for a local folder, hf buckets sync it first"),
+        (["-t", "cr.hf.co/a/b", "hf://a/m", "--platform", "linux/arm64"], "--platform: build --job takes CONTEXT"),
     ],
 )
 def test_build_job_refusals(build_job, args, refusal):
@@ -647,28 +624,11 @@ def test_build_job_refusals(build_job, args, refusal):
     assert "spec" not in seen
 
 
-def test_build_job_pushes_to_a_registry_that_takes_the_hf_token(build_job, monkeypatch):
-    monkeypatch.setenv("HF_CONTAINER_TOKEN_REGISTRIES", "registry.staging.example")
-    done, seen = build_job("-t", "registry.staging.example/a/b:v1", "app")
-    assert done.exit_code == 0, done.output
-    assert seen["repo"] == ("a/b", {"private": True})
-    assert seen["spec"]["command"][-1] == "--destination=registry.staging.example/a/b:v1"
-    assert seen["spec"]["volumes"][1].source == "a/b"
-
-
-def test_build_job_without_push_creates_nothing(build_job):
-    done, seen = build_job("-t", "cr.hf.co/a/b:v1", "--no-push", "app")
-    assert (done.exit_code, done.output) == (0, ""), done.output
-    assert "repo" not in seen and seen["spec"]["command"][-1] == "--no-push"
-    assert len(seen["spec"]["volumes"]) == 1
-
-
 def test_job_options_go_with_job(hfi):
     for flag in (
         ["--flavor", "cpu-upgrade"],
         ["--timeout", "1h"],
         ["--detach"],
-        ["--no-push"],
         ["--namespace", "acme"],
     ):
         done, calls = hfi("build", "-t", "cr.hf.co/a/b:v1", *flag, "ctx")
