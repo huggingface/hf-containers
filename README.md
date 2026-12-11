@@ -75,6 +75,7 @@ returns without following it. Both need the helper image to be pinned by digest.
 without Docker, and pushes to cr.hf.co. The context is an `hf://` bucket or repo folder; for a local folder:
 
 ```console
+$ hf buckets create acme/src --private --exist-ok
 $ hf buckets sync ./app hf://buckets/acme/src/app --delete --exclude .env
 ```
 
