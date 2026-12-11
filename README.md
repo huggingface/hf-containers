@@ -68,8 +68,8 @@ writable by group or others). Its Xet caches are huggingface_hub's: `$HF_XET_CAC
 `$HF_HOME/xet`. When the image has no binary for your machine, or the download fails, `copy` goes
 through Docker as the other commands do. `copy --job` runs it in a [Hugging Face Job](https://huggingface.co/docs/huggingface_hub/guides/jobs)
 on the helper image instead: the bytes never go through your machine. The Job gets the token, and the
-source's Docker login if any, as secrets; it stops after 2 hours. Both need the helper image to be
-pinned by digest.
+source's Docker login if any, as secrets; it stops after 2 hours. `--detach` prints the Job's ID and
+returns without following it. Both need the helper image to be pinned by digest.
 
 `build --job` builds with [Kaniko](https://github.com/osscontainertools/kaniko) in a Hugging Face Job,
 without Docker, and pushes to cr.hf.co. The context is an `hf://` bucket or repo folder; for a local folder:

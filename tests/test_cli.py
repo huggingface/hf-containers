@@ -197,6 +197,25 @@ def test_copy_needs_a_pinned_helper_image(hfi):
         assert done.returncode != 0 and "is not pinned by digest" in done.stderr and not calls, args
 
 
+def test_copy_detach_goes_with_job(hfi):
+    done, calls = hfi("copy", "--detach", "busybox", "cr.hf.co/a/b")
+    assert done.returncode == 1 and "--detach goes with --job" in done.stderr and not calls
+
+
+def test_copy_job_detached(monkeypatch):
+    from click.testing import CliRunner
+
+    from hf_container import cli
+
+    seen = {}
+    monkeypatch.setenv("HF_TOKEN", "hf_test")
+    monkeypatch.setattr(cli, "pinned_helper_image", lambda: "helper:test")
+    monkeypatch.setattr(cli, "copy_in_job", lambda *args: seen.update(args=args) or "alice/j1")
+    done = CliRunner().invoke(cli.cli, ["copy", "--job", "--detach", "cr.hf.co/a/src", "cr.hf.co/a/b"])
+    assert (done.exit_code, done.output) == (0, "alice/j1\n"), done.output
+    assert seen["args"][-1] is True
+
+
 def test_copy_refuses_a_destination_digest(hfi):
     done, calls = hfi("copy", "busybox", "cr.hf.co/a/b@" + DIGEST)
     assert done.returncode != 0 and "not a digest" in done.stderr and not calls

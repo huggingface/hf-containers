@@ -70,6 +70,13 @@ def test_copy_in_job(api, monkeypatch, capsys):
     assert "https://huggingface.co/jobs/alice/j1" in err and "a warning" in err and DIGEST not in err
 
 
+def test_copy_in_job_detached(api, capsys):
+    fake = api([])
+    assert copy_in_job("helper:test", OP, "hf_x", {}, detach=True) == "alice/j1"
+    assert fake.run["command"] == ["/hf-container-helper", "--hostless", *OP]
+    assert "Follow it with hf jobs logs -f alice/j1" in capsys.readouterr().err
+
+
 def test_copy_in_job_sends_no_empty_login(api):
     fake = api([json.dumps({"digest": DIGEST})])
     copy_in_job("helper:test", OP, "hf_x", {})

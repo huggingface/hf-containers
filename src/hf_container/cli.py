@@ -275,8 +275,9 @@ def push(token: str | None, image: str, source: str | None, preserve_digests: bo
     is_flag=True,
     help="Copy in a Hugging Face Job instead of on this machine (the source's login goes as a Job secret).",
 )
+@click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
 @click.pass_obj
-def copy(token: str | None, source: str, image: str, preserve_digests: bool, job: bool) -> None:
+def copy(token: str | None, source: str, image: str, preserve_digests: bool, job: bool, detach: bool) -> None:
     """Copy an image from any registry to IMAGE, every platform, without Docker.
 
     SOURCE is named as for `docker pull` (e.g. `vllm/vllm-openai:v0.11.0`, `ghcr.io/org/app`). A private
@@ -287,11 +288,13 @@ def copy(token: str | None, source: str, image: str, preserve_digests: bool, job
     ref = ImageRef.parse(image)
     if ref.digest:
         raise click.ClickException(f"{image}: copy pushes to a tag, not a digest")
+    if detach and not job:
+        raise click.ClickException("--detach goes with --job")
     op = ["copy", *(["--preserve-digests"] if preserve_digests else []), "--", source, str(ref)]
     registry = source_registry(source)
     login = {} if gets_hf_token(registry) else docker.login(registry)
     if job:
-        click.echo(copy_in_job(str(pinned_helper_image()), op, hf_token(token), login))
+        click.echo(copy_in_job(str(pinned_helper_image()), op, hf_token(token), login, detach))
         return
     from . import native
 

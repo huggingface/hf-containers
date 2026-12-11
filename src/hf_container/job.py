@@ -47,6 +47,11 @@ class Job:
     def ref(self) -> str:
         return f"{self.info.owner.name}/{self.info.id}"
 
+    def detached(self) -> str:
+        """Leaves it running: says how to follow it; returns its ref."""
+        click.echo(f"Follow it with hf jobs logs -f {self.ref}", err=True)
+        return self.ref
+
     def follow(self, read: Callable[[Iterable[str]], None]) -> None:
         """Hands its logs to `read` once it runs; raises unless it completes. Ctrl-C leaves it running."""
         from huggingface_hub import JobStage
@@ -73,8 +78,8 @@ class Job:
         )
 
 
-def copy_in_job(image: str, op: list[str], token: str | None, login: dict[str, str]) -> str:
-    """Runs the helper's `op` in a Job on `image`; returns the digest it pushed."""
+def copy_in_job(image: str, op: list[str], token: str | None, login: dict[str, str], detach: bool = False) -> str:
+    """Runs the helper's `op` in a Job on `image`; returns the digest it pushed, or the Job's ref with `detach`."""
     from huggingface_hub import HfApi
 
     if not token:
@@ -89,6 +94,8 @@ def copy_in_job(image: str, op: list[str], token: str | None, login: dict[str, s
     command = ["/hf-container-helper", "--hostless", *op]
     job = Job(api, api.run_job(image=image, command=command, env=env, secrets=secrets, timeout=TIMEOUT), "copy")
     click.echo(f"Copying in Job {job.info.url}", err=True)
+    if detach:
+        return job.detached()
     progress, digest = Progress(), None
 
     def read(logs: Iterable[str]) -> None:
@@ -175,8 +182,7 @@ def build_in_job(api: HfApi, spec: dict, detach: bool) -> str:
     job = Job(api, api.run_job(**spec), "build")
     click.echo(f"Building in Job {job.info.url}", err=True)
     if detach:
-        click.echo(f"Follow it with hf jobs logs -f {job.ref}", err=True)
-        return job.ref
+        return job.detached()
     digest = None
 
     def read(logs: Iterable[str]) -> None:
