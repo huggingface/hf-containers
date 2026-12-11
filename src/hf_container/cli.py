@@ -14,7 +14,7 @@ import click
 from . import docker
 from .docker import Builder, Daemon
 from .helper import LAYOUT, Failed, Helper, Layout, pinned_helper_image
-from .job import copy_in_job
+from .job import TIMEOUT, build_in_job, context_volume, copy_in_job, kaniko_args, kaniko_spec
 from .reference import HF_REGISTRY, ImageRef, gets_hf_token, source_registry
 
 BUILD_FLAGS = ("--push", "--load", "--output", "-o")
@@ -130,12 +130,37 @@ def create(
     required=True,
     help="Image to build and push: <registry>/<namespace>/<name>[:<tag>] (repeatable for the same repository).",
 )
+@click.option(
+    "--job",
+    is_flag=True,
+    help="Build in a Hugging Face Job with Kaniko, without Docker: CONTEXT is hf://..., ARGS are -f "
+    "(relative to CONTEXT) and --build-arg.",
+)
+@click.option("--flavor", help="With --job: the Job's hardware (default: cpu-basic).")
+@click.option("--timeout", help=f"With --job: the Job's limit, e.g. 30m, 3h (default: {TIMEOUT}).")
+@click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
+@click.option(
+    "--namespace",
+    help="With --job: the user or organization the Job runs in and is billed to (default: yours).",
+)
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
-def build(token: str | None, tags: tuple[str, ...], args: tuple[str, ...]) -> None:
+def build(
+    token: str | None,
+    tags: tuple[str, ...],
+    job: bool,
+    flavor: str | None,
+    timeout: str | None,
+    detach: bool,
+    namespace: str | None,
+    args: tuple[str, ...],
+) -> None:
     """Build with `docker buildx build` and push: no gzip, only new chunks are uploaded.
 
     ARGS go to `docker buildx build` (context, -f, --platform, --build-arg...).
+
+    With --job, the build runs in a Hugging Face Job and pushes to cr.hf.co. RUN steps can read the push
+    credential: build only Dockerfiles you trust.
     """
     if own := next((a for a in args if a.split("=")[0] in BUILD_FLAGS), None):
         raise click.ClickException(f"{own} is set by hf containers build")
@@ -143,6 +168,12 @@ def build(token: str | None, tags: tuple[str, ...], args: tuple[str, ...]) -> No
     first = images[0]
     if any((i.registry, i.repo) != (first.registry, first.repo) for i in images[1:]):
         raise click.ClickException("all -t/--tag values must target the same repository")
+    if job:
+        build_with_job(token, images, args, flavor, timeout, detach, namespace)
+        return
+    job_only = {"--flavor": flavor, "--timeout": timeout, "--detach": detach, "--namespace": namespace}
+    if own := next((o for o, v in job_only.items() if v), None):
+        raise click.ClickException(f"{own} goes with --job")
     start = time.monotonic()
     with ThreadPoolExecutor(2) as pool:
         detecting = pool.submit(Daemon.detect), pool.submit(Builder.detect, list(args))
@@ -181,6 +212,33 @@ def build(token: str | None, tags: tuple[str, ...], args: tuple[str, ...]) -> No
     click.echo(digest)
 
 
+def build_with_job(
+    token: str | None,
+    images: list[ImageRef],
+    args: tuple[str, ...],
+    flavor: str | None,
+    timeout: str | None,
+    detach: bool,
+    namespace: str | None,
+) -> None:
+    """Runs the Kaniko Job on the mounted context, in `namespace` (default: the user's)."""
+    from huggingface_hub import HfApi
+
+    first = images[0]
+    if not gets_hf_token(first.registry):
+        raise click.ClickException(
+            f"build --job pushes to {HF_REGISTRY} or a registry in HF_CONTAINER_TOKEN_REGISTRIES, not {first.registry}"
+        )
+    if any(i.digest for i in images):
+        raise click.ClickException("build --job pushes to tags, not digests")
+    context, flags = kaniko_args(args)
+    volume = context_volume(context)
+    if not (token := hf_token(token)):
+        raise click.ClickException("build --job needs a Hugging Face token: hf auth login, HF_TOKEN or --token")
+    spec = kaniko_spec(images, volume, flags, flavor, timeout, namespace)
+    click.echo(build_in_job(HfApi(token=token), spec, detach))
+
+
 @cli.command()
 @click.argument("image")
 @click.option("--from", "source", help="Local image name or `oci:<dir>` (default: the local image named like IMAGE).")
@@ -217,8 +275,9 @@ def push(token: str | None, image: str, source: str | None, preserve_digests: bo
     is_flag=True,
     help="Copy in a Hugging Face Job instead of on this machine (the source's login goes as a Job secret).",
 )
+@click.option("--detach", is_flag=True, help="With --job: print the Job's ID and return, without following it.")
 @click.pass_obj
-def copy(token: str | None, source: str, image: str, preserve_digests: bool, job: bool) -> None:
+def copy(token: str | None, source: str, image: str, preserve_digests: bool, job: bool, detach: bool) -> None:
     """Copy an image from any registry to IMAGE, every platform, without Docker.
 
     SOURCE is named as for `docker pull` (e.g. `vllm/vllm-openai:v0.11.0`, `ghcr.io/org/app`). A private
@@ -229,11 +288,13 @@ def copy(token: str | None, source: str, image: str, preserve_digests: bool, job
     ref = ImageRef.parse(image)
     if ref.digest:
         raise click.ClickException(f"{image}: copy pushes to a tag, not a digest")
+    if detach and not job:
+        raise click.ClickException("--detach goes with --job")
     op = ["copy", *(["--preserve-digests"] if preserve_digests else []), "--", source, str(ref)]
     registry = source_registry(source)
     login = {} if gets_hf_token(registry) else docker.login(registry)
     if job:
-        click.echo(copy_in_job(str(pinned_helper_image()), op, hf_token(token), login))
+        click.echo(copy_in_job(str(pinned_helper_image()), op, hf_token(token), login, detach))
         return
     from . import native
 

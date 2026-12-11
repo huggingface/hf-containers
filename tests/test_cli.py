@@ -197,6 +197,25 @@ def test_copy_needs_a_pinned_helper_image(hfi):
         assert done.returncode != 0 and "is not pinned by digest" in done.stderr and not calls, args
 
 
+def test_copy_detach_goes_with_job(hfi):
+    done, calls = hfi("copy", "--detach", "busybox", "cr.hf.co/a/b")
+    assert done.returncode == 1 and "--detach goes with --job" in done.stderr and not calls
+
+
+def test_copy_job_detached(monkeypatch):
+    from click.testing import CliRunner
+
+    from hf_container import cli
+
+    seen = {}
+    monkeypatch.setenv("HF_TOKEN", "hf_test")
+    monkeypatch.setattr(cli, "pinned_helper_image", lambda: "helper:test")
+    monkeypatch.setattr(cli, "copy_in_job", lambda *args: seen.update(args=args) or "alice/j1")
+    done = CliRunner().invoke(cli.cli, ["copy", "--job", "--detach", "cr.hf.co/a/src", "cr.hf.co/a/b"])
+    assert (done.exit_code, done.output) == (0, "alice/j1\n"), done.output
+    assert seen["args"][-1] is True
+
+
 def test_copy_refuses_a_destination_digest(hfi):
     done, calls = hfi("copy", "busybox", "cr.hf.co/a/b@" + DIGEST)
     assert done.returncode != 0 and "not a digest" in done.stderr and not calls
@@ -549,3 +568,87 @@ def test_delete_needs_a_token(hfi, hub, tmp_path):
     done, _ = hfi("delete", "a/b", "-y", HF_ENDPOINT=hub.url, HF_TOKEN="", HF_HOME=str(tmp_path / "hf"))
     assert done.returncode == 1 and "no Hugging Face token: hf auth login, HF_TOKEN or --token" in done.stderr
     assert not hub.requests
+
+
+@pytest.fixture
+def build_job(monkeypatch):
+    """Runs `build --job` in this process: records the Job it starts."""
+    from click.testing import CliRunner
+
+    from hf_container import cli
+
+    seen = {}
+    monkeypatch.setenv("HF_TOKEN", "hf_test")
+    monkeypatch.delenv("HF_CONTAINER_KANIKO_IMAGE", raising=False)
+
+    def build_in_job(api, spec, detach):
+        seen.update(spec=spec, detach=detach)
+        return DIGEST
+
+    monkeypatch.setattr(cli, "build_in_job", build_in_job)
+
+    def run(*args: str):
+        seen.clear()
+        done = CliRunner().invoke(cli.cli, ["build", "--job", *args])
+        return done, seen
+
+    return run
+
+
+def test_build_job(build_job):
+    args = ["-t", "cr.hf.co/a/b:v1", "-t", "cr.hf.co/a/b:v2", "hf://buckets/a/ctx/app", "--build-arg", "X=1"]
+    done, seen = build_job(*args, "-f", "docker/api")
+    assert (done.exit_code, done.output) == (0, f"{DIGEST}\n"), done.output
+    spec = seen["spec"]
+    assert spec["command"][2:4] == ["--build-arg=X=1", "--dockerfile=docker/api"]
+    assert spec["command"][-2:] == ["--destination=cr.hf.co/a/b:v1", "--destination=cr.hf.co/a/b:v2"]
+    assert [v.to_dict() for v in spec["volumes"]] == [
+        {"type": "bucket", "source": "a/ctx", "path": "app", "mountPath": "/workspace", "readOnly": True},
+        {"type": "container-creds", "source": "a/b", "mountPath": "/kaniko/.docker", "readOnly": False},
+    ]
+    assert not {"secrets", "env", "namespace"} & spec.keys() and not seen["detach"]
+
+
+def test_build_job_options(build_job):
+    args = ["--flavor", "cpu-upgrade", "--timeout", "3h", "--detach", "--namespace", "acme"]
+    done, seen = build_job("-t", "cr.hf.co/acme/app", *args, "hf://datasets/acme/src")
+    assert done.exit_code == 0, done.output
+    spec = seen["spec"]
+    assert (spec["flavor"], spec["timeout"], spec["namespace"], seen["detach"]) == ("cpu-upgrade", "3h", "acme", True)
+
+
+def test_build_job_pushes_to_a_registry_that_takes_the_hf_token(build_job, monkeypatch):
+    monkeypatch.setenv("HF_CONTAINER_TOKEN_REGISTRIES", "registry.staging.example")
+    done, seen = build_job("-t", "registry.staging.example/a/b:v1", "hf://buckets/a/ctx")
+    assert done.exit_code == 0, done.output
+    assert seen["spec"]["command"][-1] == "--destination=registry.staging.example/a/b:v1"
+
+
+@pytest.mark.parametrize(
+    ("args", "refusal"),
+    [
+        (
+            ["-t", "ghcr.io/a/b", "hf://a/m"],
+            "pushes to cr.hf.co or a registry in HF_CONTAINER_TOKEN_REGISTRIES, not ghcr.io",
+        ),
+        (["-t", f"cr.hf.co/a/b@{DIGEST}", "hf://a/m"], "pushes to tags, not digests"),
+        (["-t", "cr.hf.co/a/b", "-t", "cr.hf.co/a/c", "hf://a/m"], "same repository"),
+        (["-t", "cr.hf.co/a/b", "./app"], "for a local folder, hf buckets sync it first"),
+        (["-t", "cr.hf.co/a/b", "hf://a/m", "--platform", "linux/arm64"], "--platform: build --job takes CONTEXT"),
+    ],
+)
+def test_build_job_refusals(build_job, args, refusal):
+    done, seen = build_job(*args)
+    assert done.exit_code == 1 and refusal in done.output, done.output
+    assert "spec" not in seen
+
+
+def test_job_options_go_with_job(hfi):
+    for flag in (
+        ["--flavor", "cpu-upgrade"],
+        ["--timeout", "1h"],
+        ["--detach"],
+        ["--namespace", "acme"],
+    ):
+        done, calls = hfi("build", "-t", "cr.hf.co/a/b:v1", *flag, "ctx")
+        assert done.returncode == 1 and f"{flag[0]} goes with --job" in done.stderr and not calls

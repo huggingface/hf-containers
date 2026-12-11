@@ -6,6 +6,7 @@ an [`hf` CLI extension](https://huggingface.co/docs/huggingface_hub/guides/cli-e
 ```console
 $ hf containers create acme/app [--private]           # the repository, once, before the first push
 $ hf containers build -t cr.hf.co/acme/app:v2 .        # your Dockerfile, your buildx
+$ hf containers build --job -t cr.hf.co/acme/app:v2 hf://buckets/acme/src/app   # in a Hugging Face Job, without Docker
 $ hf containers tag app cr.hf.co/acme/app:v2           # name a local image, like docker tag
 $ hf containers push cr.hf.co/acme/app:v2              # an image already in your Docker store
 $ hf containers copy busybox cr.hf.co/acme/busybox     # from any registry, without Docker; private ones after docker login
@@ -67,8 +68,19 @@ writable by group or others). Its Xet caches are huggingface_hub's: `$HF_XET_CAC
 `$HF_HOME/xet`. When the image has no binary for your machine, or the download fails, `copy` goes
 through Docker as the other commands do. `copy --job` runs it in a [Hugging Face Job](https://huggingface.co/docs/huggingface_hub/guides/jobs)
 on the helper image instead: the bytes never go through your machine. The Job gets the token, and the
-source's Docker login if any, as secrets; it stops after 2 hours. Both need the helper image to be
-pinned by digest.
+source's Docker login if any, as secrets; it stops after 2 hours. `--detach` prints the Job's ID and
+returns without following it. Both need the helper image to be pinned by digest.
+
+`build --job` builds with [Kaniko](https://github.com/osscontainertools/kaniko) in a Hugging Face Job,
+without Docker, and pushes to cr.hf.co. The context is an `hf://` bucket or repo folder; for a local folder:
+
+```console
+$ hf buckets create acme/src --private --exist-ok
+$ hf buckets sync ./app hf://buckets/acme/src/app --delete --exclude .env
+```
+
+No token in the Job: the platform mounts a push credential for that one repository, which RUN steps can
+read, so build only Dockerfiles you trust.
 
 The macOS binaries and the helper's `--hostless` mode come with the first release after 1.1.0. With an
 older pinned helper, `copy` on macOS goes through Docker, and `copy --job` fails.
@@ -82,10 +94,10 @@ it is the `HF_TOKEN` secret, read by `hf-container-helper --hostless`). The help
 
 ## Requirements
 
-- For every command but `copy`: Docker with the [containerd image store](https://docs.docker.com/engine/storage/containerd/)
+- For every command but `copy` and `build --job`: Docker with the [containerd image store](https://docs.docker.com/engine/storage/containerd/)
   (the default for new Docker 29 installs), rootful or rootless, on Linux or in a macOS VM. The
   classic graphdriver store and Windows are not supported.
-- For `build`: the `docker` builder driver, or a `docker-container` builder.
+- For `build`: the `docker` builder driver, or a `docker-container` builder. `build --job` needs no Docker.
 - A Hugging Face token with access to the image's repository: `hf auth login`, `HF_TOKEN`, or
   `--token`. Pushes need the repository to exist: `hf containers create`, the
   [Hub](https://huggingface.co/new-container) or its API create it.
@@ -102,6 +114,7 @@ it is the `HF_TOKEN` secret, read by `hf-container-helper --hostless`). The help
 | `HF_CONTAINER_CHUNK_CACHE_BYTES` | 0 (off) | Xet chunk cache for pulls, in bytes: re-pulls of rebuilt layers get cheaper, cold pulls slower |
 | `HF_CONTAINER_CACHE_VOLUME` | `hf-container-cache` | named volume for the helper's Xet caches |
 | `HF_CONTAINER_HELPER_IMAGE` | pinned for each version | the helper image (also the image of `copy --job`) |
+| `HF_CONTAINER_KANIKO_IMAGE` | pinned for each version | the image of `build --job` |
 | `HF_CONTAINER_HELPER_BIN` | downloaded from the helper image (which must then be pinned by digest) | the helper binary `copy` runs |
 | `HF_CONTAINER_CONTAINERD_ADDRESS` | from `docker info` | containerd's socket, on the daemon's host |
 | `HF_CONTAINER_INSECURE_REGISTRIES` | | comma-separated `host:port` served over plain HTTP (loopback always is) |
