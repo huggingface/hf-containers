@@ -10,7 +10,7 @@ description = "The data plane of `hf containers`: Xet transfers, containerd and 
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 containerd-client = { git = "https://github.com/containerd/rust-extensions", rev = "96f196dd5aad5e4789b74dba1d313c805fb742e5" }
